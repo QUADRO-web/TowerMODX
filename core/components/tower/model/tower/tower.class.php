@@ -15,14 +15,6 @@ class Tower {
      {
         // init modx
         $this->modx = & $modx;
-
-        // add addPackage
-        $basePath = $this->modx->getOption('tower.core_path',$config,$this->modx->getOption('core_path').'components/tower/');
-        $assetsUrl = $this->modx->getOption('tower.assets_url',$config,$this->modx->getOption('assets_url').'components/tower/');
-
-        $this->config = $this->modx->getConfig();
-
-        $this->modx->addPackage('tower', $this->config['modelPath']);
     }
 
 
@@ -46,11 +38,6 @@ class Tower {
         // user infos
         $data['users'] = $this->modx->getCount('modUser');
         $data['users_sudo'] = $this->modx->getCount('modUser', ['sudo' => true]);
-        $data['users_sudo_usernames'] = [];
-        $sudos = $this->modx->getCollection('modUser', ['sudo' => true]);
-        foreach ($sudos as $sudo) {
-            $data['users_sudo_usernames'][] = $sudo->get('username');
-        }
 
         return $data;
     }
@@ -66,21 +53,106 @@ class Tower {
         }
 
         // check for correct site key
-        if ($this->modx->getOption('tower.site_key') != $_REQUEST['site-key'] or empty($this->modx->getOption('tower.site_key'))) {
+        $siteKey = (string) $this->modx->getOption('tower.site_key');
+        if (empty($siteKey) || !is_string($_REQUEST['site-key']) || !hash_equals($siteKey, $_REQUEST['site-key'])) {
             http_response_code(401);
             return json_encode(['success' => false, 'message' => 'Missing authentication.']);
         }
 
         // check for correct ip
         if (!empty($this->modx->getOption('tower.ip_whitelist'))) {
-            $ips = explode(',', $this->modx->getOption('tower.ip_whitelist'));
-            if (!in_array($_SERVER['REMOTE_ADDR'], $ips)) {
+            $ips = array_map('trim', explode(',', $this->modx->getOption('tower.ip_whitelist')));
+            if (!in_array($_SERVER['REMOTE_ADDR'], $ips, true)) {
                 http_response_code(401);
                 return json_encode(['success' => false, 'message' => 'Missing authentication.']);
             }
         }
 
         return true;
+    }
+
+
+    /**
+     * Get the current news for the dashboard widget from the Tower software.
+     * The result is cached, so the dashboard does not have to wait for Tower.
+     *
+     * @return array|null
+     */
+    public function getNews()
+    {
+        $apiUrl = rtrim(trim((string) $this->modx->getOption('tower.api_url')), '/');
+        $siteKey = (string) $this->modx->getOption('tower.site_key');
+        if ($apiUrl === '' || $siteKey === '') return null;
+
+        $version = $this->modx->getVersionData();
+        $version = $version['full_version'];
+
+        // new key after a MODX update or if the settings change
+        $cacheKey = 'news/' . md5($apiUrl . $siteKey . $version);
+        $cacheOptions = array(xPDO::OPT_CACHE_KEY => 'tower');
+
+        $cached = $this->modx->getCacheManager()->get($cacheKey, $cacheOptions);
+        if (is_array($cached)) return $cached['news'];
+
+        $response = $this->requestNews($apiUrl, $siteKey, $version);
+        $news = $response ? $this->prepareNews($response['data']) : null;
+
+        // try again sooner if Tower was not available
+        $cached = array('news' => $news);
+        $this->modx->getCacheManager()->set($cacheKey, $cached, $response ? 3600 : 600, $cacheOptions);
+
+        return $news;
+    }
+
+
+    /**
+     * @return array|null The decoded response or null if the request failed
+     */
+    private function requestNews($apiUrl, $siteKey, $version)
+    {
+        if (!function_exists('curl_init')) return null;
+
+        $curl = curl_init($apiUrl . '/api/widget-news?version=' . rawurlencode($version));
+        curl_setopt_array($curl, array(
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT => 4,
+            CURLOPT_HTTPHEADER => array('Accept: application/json', 'X-Site-Key: ' . $siteKey),
+        ));
+        $body = curl_exec($curl);
+        $status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
+        $error = curl_error($curl);
+
+        $response = $status === 200 ? json_decode($body, true) : null;
+        if (!is_array($response) || !array_key_exists('data', $response)) {
+            $this->modx->log(modX::LOG_LEVEL_ERROR, '[Tower] Could not load widget news (HTTP ' . $status . ') ' . $error);
+            return null;
+        }
+
+        return $response;
+    }
+
+
+    /**
+     * Only accept complete news with http(s) links
+     *
+     * @return array|null
+     */
+    private function prepareNews($data)
+    {
+        if (!is_array($data)) return null;
+
+        $news = array();
+        foreach (array('title', 'text', 'image', 'button_text', 'button_url') as $field) {
+            $news[$field] = isset($data[$field]) && is_string($data[$field]) ? trim($data[$field]) : '';
+        }
+
+        if ($news['title'] === '') return null;
+        foreach (array('image', 'button_url') as $field) {
+            if (!preg_match('#^https?://#i', $news[$field])) $news[$field] = '';
+        }
+
+        return $news;
     }
 
 }

@@ -3,8 +3,19 @@
 	"lowCaseName": "tower",
 	"description": "Get MODX Infos via API.",
 	"author": "Jan Dähne",
-	"version": "1.0.1-pl",
+	"version": "1.0.2-pl",
 	"package": {
+		"elements": {
+			"widgets": [
+				{
+					"name": "towernews.widget",
+					"description": "towernews.widget_desc",
+					"content": "towernews.widget.php",
+					"type": "file",
+					"size": "full"
+				}
+			]
+		},
 	    "systemSettings": [
 			{
 				"key": "site_key",
@@ -13,6 +24,11 @@
 			},
 			{
 				"key": "ip_whitelist",
+				"area": "system",
+				"value": ""
+			},
+			{
+				"key": "api_url",
 				"area": "system",
 				"value": ""
 			}
